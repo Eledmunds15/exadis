@@ -2,14 +2,14 @@
  *
  *	ExaDiS
  *
- *	Nicolas Bertin
- *	bertin1@llnl.gov
+ *	Tushar Jogi, Ethan Edmunds
+ *	t.jogi@mpi-susmat.de, 
  *
  *-------------------------------------------------------------------------*/
 
 #pragma once
-#ifndef EXADIS_MOBILITY_BCC0B_H
-#define EXADIS_MOBILITY_BCC0B_H
+#ifndef EXADIS_MOBILITY_BCCPO_H
+#define EXADIS_MOBILITY_BCCPO_H
 
 #include "mobility.h"
 
@@ -17,10 +17,10 @@ namespace ExaDiS {
 
 /*---------------------------------------------------------------------------
  *
- *    Class:        MobilityBCC0b
+ *    Class:        MobilityBCCPo
  *
  *-------------------------------------------------------------------------*/
-struct MobilityBCC0b
+struct MobilityBCCPo
 {
     bool non_linear = false;
     double Beclimbj;
@@ -56,7 +56,7 @@ struct MobilityBCC0b
         }
     };
     
-    MobilityBCC0b(System* system, Params& params)
+    MobilityBCCPo(System* system, Params& params)
     {
         if (system->crystal.type != BCC_CRYSTAL)
             ExaDiS_fatal("Error: MobilityBCC0b() must be used with BCC crystal type\n");
@@ -217,7 +217,7 @@ struct MobilityBCC0b
                             nr = nr.normalized();
                         }
                         
-                        double Bglide = sqrt(invBedge2+(invBscrew2-invBedge2)*costheta2);
+                        double Bglide = Mscrew * costheta2 + Medge * (1.0-costheta2);
                         Bglide = 1.0 / Bglide;
                         double Bclimb = sqrt(Beclimb2 + (Bscrew2 - Beclimb2) * costheta2);
                         double BclmBsc = Bclimb - Bscrew;
@@ -266,15 +266,15 @@ struct MobilityBCC0b
         return vi;
     }
     
-    static constexpr const char* name = "MobilityBCC0b";
+    static constexpr const char* name = "MobilityBCCPo";
 };
 
 namespace MobilityType {
-    typedef MobilityLocal<MobilityBCC0b> BCC_0B;
+    typedef MobilityLocal<MobilityBCCPo> BCC_PO;
 }
 
 } // namespace ExaDiS
 
-EXADIS_MOBILITY(MobilityBCC0b, BCC_0B)
+EXADIS_MOBILITY(MobilityBCCPo, BCC_PO)
 
 #endif
