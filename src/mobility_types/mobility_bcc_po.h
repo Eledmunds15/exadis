@@ -2,14 +2,14 @@
  *
  *	ExaDiS
  *
- *	Nicolas Bertin
- *	bertin1@llnl.gov
+ *	Tushar Jogi, Ethan Edmunds
+ *	t.jogi@mpi-susmat.de
  *
  *-------------------------------------------------------------------------*/
 
 #pragma once
-#ifndef EXADIS_MOBILITY_BCC0B_H
-#define EXADIS_MOBILITY_BCC0B_H
+#ifndef EXADIS_MOBILITY_BCCPO_H
+#define EXADIS_MOBILITY_BCCPO_H
 
 #include "mobility.h"
 
@@ -17,10 +17,10 @@ namespace ExaDiS {
 
 /*---------------------------------------------------------------------------
  *
- *    Class:        MobilityBCC0b
+ *    Class:        MobilityBCCPo
  *
  *-------------------------------------------------------------------------*/
-struct MobilityBCC0b
+struct MobilityBCCPo
 {
     bool non_linear = false;
     double Beclimbj;
@@ -51,19 +51,19 @@ struct MobilityBCC0b
                 else if (name == "Fedge") Fedge = dict::get_val<double>(val);
                 else if (name == "Fscrew") Fscrew = dict::get_val<double>(val);
                 else if (name == "vmax") vmax = dict::get_val<double>(val);
-                else ExaDiS_fatal("Error: unknown MobilityBCC0b input parameter '%s'\n", name.c_str());
+                else ExaDiS_fatal("Error: unknown MobilityBCCPo input parameter '%s'\n", name.c_str());
             }
         }
     };
     
-    MobilityBCC0b(System* system, Params& params)
+    MobilityBCCPo(System* system, Params& params)
     {
         if (system->crystal.type != BCC_CRYSTAL)
-            ExaDiS_fatal("Error: MobilityBCC0b() must be used with BCC crystal type\n");
+            ExaDiS_fatal("Error: MobilityBCCPo() must be used with BCC crystal type\n");
             
         if (params.Medge < 0 || params.Mscrew < 0.0 || params.Mclimb < 0.0 ||
             params.Fedge < 0 || params.Fscrew < 0.0)
-            ExaDiS_fatal("Error: invalid or missing MobilityBCC0b input parameter values\n");
+            ExaDiS_fatal("Error: invalid or missing MobilityBCCPo input parameter values\n");
         
         Bedge   = 1.0 / params.Medge;
         Bscrew  = 1.0 / params.Mscrew;
@@ -266,15 +266,15 @@ struct MobilityBCC0b
         return vi;
     }
     
-    static constexpr const char* name = "MobilityBCC0b";
+    static constexpr const char* name = "MobilityBCCPo";
 };
 
 namespace MobilityType {
-    typedef MobilityLocal<MobilityBCC0b> BCC_0B;
+    typedef MobilityLocal<MobilityBCCPo> BCC_PO;
 }
 
 } // namespace ExaDiS
 
-EXADIS_MOBILITY(MobilityBCC0b, BCC_0B)
+EXADIS_MOBILITY(MobilityBCCPo, BCC_PO)
 
 #endif
