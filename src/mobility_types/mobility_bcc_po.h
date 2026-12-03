@@ -11,6 +11,7 @@
 #ifndef EXADIS_MOBILITY_BCCPO_H
 #define EXADIS_MOBILITY_BCCPO_H
 
+#include <cmath>
 #include "mobility.h"
 
 namespace ExaDiS {
@@ -22,18 +23,23 @@ namespace ExaDiS {
  *-------------------------------------------------------------------------*/
 struct MobilityBCCPo
 {
-    bool non_linear = false;
+    const bool non_linear = true;
     double Beclimbj;
-    double Bscrew2, Beclimb2;
-    double Bline, BlmBsc, BlmBecl;
-    double invBscrew2, invBedge2;
-    double Bedge, Bscrew, Beclimb;
+    double BscrewReference2, Beclimb2;
+    double Bline, BlmBecl;
+    double edgeMobility, screwPhononMobility, temperature;
     double vmax, vscale;
     double Fedge, Fscrew;
     
     struct Params {
+        // Positive Medge and Mscrew override the corresponding phonon drag law.
         double Medge = -1.0, Mscrew = -1.0, Mclimb = -1.0;
+        // Po et al. (2016), Table 2 tungsten defaults.
+        // M0e and M0s are drag intercepts (Pa s), M1e and M1s are slopes (Pa s/K).
+        double M0e = 4.26e-4, M1e = 8.7e-7;
+        double M0s = 9.8e-4, M1s = 0.0;
         double Fedge = 0.0, Fscrew = 0.0;
+        double tempK = 300.0;
         double vmax = -1.0;
         Params() = default;
         Params(double _Medge, double _Mscrew, double _Mclimb, double _vmax=-1.0) {
@@ -47,9 +53,14 @@ struct MobilityBCCPo
                 std::string name = dict::get_key(key);
                 if      (name == "Medge") Medge = dict::get_val<double>(val);
                 else if (name == "Mscrew") Mscrew = dict::get_val<double>(val);
+                else if (name == "M0e") M0e = dict::get_val<double>(val);
+                else if (name == "M1e") M1e = dict::get_val<double>(val);
+                else if (name == "M0s") M0s = dict::get_val<double>(val);
+                else if (name == "M1s") M1s = dict::get_val<double>(val);
                 else if (name == "Mclimb") Mclimb = dict::get_val<double>(val);
                 else if (name == "Fedge") Fedge = dict::get_val<double>(val);
                 else if (name == "Fscrew") Fscrew = dict::get_val<double>(val);
+                else if (name == "tempK") tempK = dict::get_val<double>(val);
                 else if (name == "vmax") vmax = dict::get_val<double>(val);
                 else ExaDiS_fatal("Error: unknown MobilityBCCPo input parameter '%s'\n", name.c_str());
             }
@@ -61,33 +72,86 @@ struct MobilityBCCPo
         if (system->crystal.type != BCC_CRYSTAL)
             ExaDiS_fatal("Error: MobilityBCCPo() must be used with BCC crystal type\n");
             
-        if (params.Medge < 0 || params.Mscrew < 0.0 || params.Mclimb < 0.0 ||
+        if (!(params.Medge == -1.0 || (params.Medge > 0.0 && std::isfinite(params.Medge))) ||
+            !(params.Mscrew == -1.0 || (params.Mscrew > 0.0 && std::isfinite(params.Mscrew))) ||
+            !(params.Mclimb > 0.0 && std::isfinite(params.Mclimb)) ||
+            !(params.tempK > 0.0 && std::isfinite(params.tempK)) ||
             params.Fedge < 0 || params.Fscrew < 0.0)
             ExaDiS_fatal("Error: invalid or missing MobilityBCCPo input parameter values\n");
         
-        Bedge   = 1.0 / params.Medge;
-        Bscrew  = 1.0 / params.Mscrew;
-        Beclimb = 1.0 / params.Mclimb;
+        temperature = params.tempK;
+        const double edgeDrag = params.Medge > 0.0 ? 1.0 / params.Medge :
+                                                    params.M0e + params.M1e * temperature;
+        const double screwReferenceDrag = params.Mscrew > 0.0 ? 1.0 / params.Mscrew :
+                                                               params.M0s + params.M1s * temperature;
+        if (!(edgeDrag > 0.0 && std::isfinite(edgeDrag)) ||
+            !(screwReferenceDrag > 0.0 && std::isfinite(screwReferenceDrag)))
+            ExaDiS_fatal("Error: MobilityBCCPo phonon drag must be positive and finite at tempK\n");
+        edgeMobility = 1.0 / edgeDrag;
+        screwPhononMobility = 1.0 / screwReferenceDrag;
+        Beclimbj = 1.0 / params.Mclimb;
         vmax    = params.vmax;
         vscale  = system->params.burgmag; //vscale (convert factor from m/s)
         Fedge   = params.Fedge;
         Fscrew  = params.Fscrew;
         
-        if (Fedge > 1e-5 || Fscrew > 1e-5)
-            non_linear = true;
-        
-        // Initialization
-        Beclimbj   = Beclimb;
-
-        Bscrew2    = Bscrew * Bscrew;
-        Beclimb2   = Beclimb * Beclimb;
-
-        Bline      = 1.0e-2 * MIN(Bscrew, Bedge);
-        BlmBsc     = Bline - Bscrew;
+        BscrewReference2 = screwReferenceDrag * screwReferenceDrag;
+        Beclimb2   = Beclimbj * Beclimbj;
+        Bline      = 1.0e-2 * MIN(screwReferenceDrag, edgeDrag);
         BlmBecl    = Bline - Beclimbj;
+    }
 
-        invBscrew2 = 1.0 / (Bscrew*Bscrew);
-        invBedge2  = 1.0 / (Bedge*Bedge);
+    KOKKOS_INLINE_FUNCTION
+    double screw_mobility(double theta, double length) const
+    {
+        // Eq. 25. Beyond the Peierls threshold the barrier is already inactive.
+        if (theta >= 1.0) return screwPhononMobility;
+        const double deltaG = 1.63 *
+            (pow(1.0 - pow(theta, 0.86), 1.69) - temperature / 2956.0);
+        if (deltaG <= 0.0) return screwPhononMobility;
+
+        // Eqs. 35-36, before smoothing. Geometry is in units of the Burgers magnitude.
+        const double a = 2.0 / sqrt(3.0);
+        const double h = a * sqrt(2.0 / 3.0);
+        const double y = exp(-deltaG / (2.0 * 8.617333262e-5 * temperature));
+        return (2.0 * h / a) * y * y / (8.3e-5 * (2.0 * a / length + y));
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    double stress_ratio(System* system, const Vec3& burg, const Vec3& plane) const
+    {
+        // The mobility interface supplies the applied tensor. Internal stresses enter the nodal force.
+        const Mat33& stress = system->extstress;
+        auto& crystal = system->crystal;
+        const int burgIndex = crystal.identify_closest_Burgers_index(burg);
+        // Use the reference Burgers orientation so both endpoints evaluate the same ratio.
+        const Vec3 slip = crystal.R * crystal.ref_burgs(burgIndex);
+        Vec3 normal;
+        double best = -1.0;
+        for (int j = 0; j < 3; ++j) {
+            const Vec3 candidate = crystal.R * crystal.ref_planes(crystal.burg_start_plane(burgIndex) + j);
+            // Select the nearest {110} plane, or the largest glide stress if no plane is available.
+            const double score = plane.norm2() > 0.0 ? fabs(dot(candidate, plane)) :
+                                                      fabs(dot(slip, stress * candidate));
+            if (score > best) {
+                best = score;
+                normal = candidate;
+            }
+        }
+
+        // Eqs. 28 and 40. The second plane is 60 degrees around the slip direction.
+        const Vec3 adjacent = 0.5 * normal + (sqrt(3.0) / 2.0) * cross(slip, normal);
+        const Vec3 traction1 = stress * normal;
+        const Vec3 traction2 = stress * adjacent;
+        const double glide = fabs(dot(slip, traction1) + 1.15 * dot(slip, traction2));
+        if (glide == 0.0) return 0.0;
+        const double peierls = 1.50 * 2.03e9;
+        const double x = (2.32 * dot(cross(normal, slip), traction1) +
+                          4.29 * dot(cross(adjacent, slip), traction2)) / peierls;
+        const double e = exp(-2.0 * fabs(x));
+        const double correction = 2.0 * (x > 0.0 ? e : 1.0) / (1.0 + e);
+        const double critical = peierls * correction;
+        return glide >= critical ? 1.0 : glide / critical;
     }
     
     template<class N>
@@ -141,8 +205,7 @@ struct MobilityBCCPo
 
                 Vec3 burg = order*segs[s].burg;
                 double bMag = burg.norm();
-                double bMag2 = bMag*bMag;
-                double invbMag2 = 1.0 / bMag2;
+                if (bMag < eps) continue;
 
                 Vec3 r2 = cell.pbc_position(r1, nodes[k].pos);
                 
@@ -155,10 +218,8 @@ struct MobilityBCCPo
                 double invMag  = 1.0 / mag;
                 dr = invMag * dr;
 
-                double costheta = dot(dr, burg);
-                double costheta2 = (costheta*costheta) * invbMag2;
-                
-                double dangle = 1.0 / bMag * fabs(costheta);
+                double dangle = fmin(1.0, fabs(dot(dr, burg)) / bMag);
+                double costheta2 = dangle * dangle;
                 
                 if (bMag > 1.0+eps) {
                     // [0 0 1] arms don't move as readily as other arms, so must be
@@ -186,29 +247,29 @@ struct MobilityBCCPo
                         Btotal[2][2] += halfMag * (dr.z*dr.z * BlmBecl + Beclimbj);
                     }
                 } else  {
-                    // Arm is not [0 0 1], so build the drag matrix assuming the
-                    // dislocation is screw type
-
                     // Friction force
                     double fricStress = Fedge+(Fscrew-Fedge)*dangle;
                     FricForce += fricStress * bMag * mag;
 
-                    Btotal[0][0] += halfMag * (dr.x*dr.x * BlmBsc + Bscrew);
-                    Btotal[0][1] += halfMag * (dr.x*dr.y * BlmBsc);
-                    Btotal[0][2] += halfMag * (dr.x*dr.z * BlmBsc);
-                    Btotal[1][1] += halfMag * (dr.y*dr.y * BlmBsc + Bscrew);
-                    Btotal[1][2] += halfMag * (dr.y*dr.z * BlmBsc);
-                    Btotal[2][2] += halfMag * (dr.z*dr.z * BlmBsc + Bscrew);
-
-                    // Now correct the drag matrix for dislocations that are
-                    // not screw
-                    if ((1.0 - costheta2) > eps) {
-
-                        double invsqrt1mcostheta2 = 1.0 / sqrt((1.0 - costheta2) * bMag2);
-                        Vec3 nr = cross(burg, dr);
-                        nr = invsqrt1mcostheta2 * nr;
-
-                        Vec3 mr = cross(nr, dr);
+                    const Mat33 lineProjector = outer(dr, dr);
+                    const double sintheta2 = 1.0 - costheta2;
+                    // Bound the glide-to-line drag ratio for the 3D matrix inverse.
+                    const double minGlideMobility = 1e-12 / Bline;
+                    if (sintheta2 <= eps) {
+                        const double theta = stress_ratio(system, burg, segs[s].plane);
+                        const double mobility = screw_mobility(theta, mag);
+                        const double screwDrag = 1.0 / fmax(mobility, minGlideMobility);
+                        const Mat33 transverse = Mat33().eye() - lineProjector;
+                        Btotal += halfMag * (Bline * lineProjector + screwDrag * transverse);
+                    } else {
+                        Vec3 nr = cross(burg, dr).normalized();
+                        const Vec3 mr = cross(nr, dr);
+                        const double mobility = costheta2 > 0.0 ?
+                            screw_mobility(stress_ratio(system, burg, nr), mag) : 0.0;
+                        // Eq. 34 interpolates velocity, so interpolate mobilities before inversion.
+                        const double glideMobility = mobility * costheta2 + edgeMobility * sintheta2;
+                        const double glideDrag = 1.0 / fmax(glideMobility, minGlideMobility);
+                        const double climbDrag = sqrt(Beclimb2 * sintheta2 + BscrewReference2 * costheta2);
                         
                         // Orthogonalize climb direction wrt junction line direction
                         // to avoid numerical issues with binary junction nodes
@@ -216,25 +277,8 @@ struct MobilityBCCPo
                             nr -= dot(nr, tjunc) * tjunc;
                             nr = nr.normalized();
                         }
-                        
-                        double Bglide = sqrt(invBedge2+(invBscrew2-invBedge2)*costheta2);
-                        Bglide = 1.0 / Bglide;
-                        double Bclimb = sqrt(Beclimb2 + (Bscrew2 - Beclimb2) * costheta2);
-                        double BclmBsc = Bclimb - Bscrew;
-                        double BglmBsc = Bglide - Bscrew;
-
-                        Btotal[0][0] += halfMag * (nr.x*nr.x * BclmBsc +
-                                                   mr.x*mr.x * BglmBsc);
-                        Btotal[0][1] += halfMag * (nr.x*nr.y * BclmBsc +
-                                                   mr.x*mr.y * BglmBsc);
-                        Btotal[0][2] += halfMag * (nr.x*nr.z * BclmBsc +
-                                                   mr.x*mr.z * BglmBsc);
-                        Btotal[1][1] += halfMag * (nr.y*nr.y * BclmBsc +
-                                                   mr.y*mr.y * BglmBsc);
-                        Btotal[1][2] += halfMag * (nr.y*nr.z * BclmBsc +
-                                                   mr.y*mr.z * BglmBsc);
-                        Btotal[2][2] += halfMag * (nr.z*nr.z * BclmBsc +
-                                                   mr.z*mr.z * BglmBsc);
+                        Btotal += halfMag * (Bline * lineProjector + glideDrag * outer(mr, mr) +
+                                            climbDrag * outer(nr, nr));
                     }
                 }  // End non-[0 0 1] arm
             }  // End loop over arms
