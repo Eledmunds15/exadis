@@ -12,6 +12,7 @@
 #define EXADIS_MOBILITY_BCCPO_H
 
 #include <cmath>
+#include <limits>
 #include "mobility.h"
 
 namespace ExaDiS {
@@ -28,6 +29,8 @@ struct MobilityBCCPo
     double BscrewReference2, Beclimb2;
     double Bline, BlmBecl;
     double edgeMobility, screwPhononMobility, temperature;
+    double activationEnthalpy, barrierExponentP, barrierExponentQ, transitionTemperature;
+    double kinkDrag, peierlsStressScale, a1, a2, a3;
     double vmax, vscale;
     double Fedge, Fscrew;
     
@@ -38,6 +41,13 @@ struct MobilityBCCPo
         // M0e and M0s are drag intercepts (Pa s), M1e and M1s are slopes (Pa s/K).
         double M0e = 4.26e-4, M1e = 8.7e-7;
         double M0s = 9.8e-4, M1s = 0.0;
+        // Required activation barrier inputs. H0 is in eV and T0 is in K.
+        double H0 = -1.0, p = -1.0, q = -1.0, T0 = -1.0;
+        // Required Po fit inputs. Bk is in Pa s, taup is in Pa, and a0-a3 are dimensionless.
+        double Bk = -1.0, taup = -1.0, a0 = -1.0;
+        double a1 = std::numeric_limits<double>::quiet_NaN();
+        double a2 = std::numeric_limits<double>::quiet_NaN();
+        double a3 = std::numeric_limits<double>::quiet_NaN();
         double Fedge = 0.0, Fscrew = 0.0;
         double tempK = 300.0;
         double vmax = -1.0;
@@ -57,6 +67,16 @@ struct MobilityBCCPo
                 else if (name == "M1e") M1e = dict::get_val<double>(val);
                 else if (name == "M0s") M0s = dict::get_val<double>(val);
                 else if (name == "M1s") M1s = dict::get_val<double>(val);
+                else if (name == "H0") H0 = dict::get_val<double>(val);
+                else if (name == "p") p = dict::get_val<double>(val);
+                else if (name == "q") q = dict::get_val<double>(val);
+                else if (name == "T0") T0 = dict::get_val<double>(val);
+                else if (name == "Bk") Bk = dict::get_val<double>(val);
+                else if (name == "taup") taup = dict::get_val<double>(val);
+                else if (name == "a0") a0 = dict::get_val<double>(val);
+                else if (name == "a1") a1 = dict::get_val<double>(val);
+                else if (name == "a2") a2 = dict::get_val<double>(val);
+                else if (name == "a3") a3 = dict::get_val<double>(val);
                 else if (name == "Mclimb") Mclimb = dict::get_val<double>(val);
                 else if (name == "Fedge") Fedge = dict::get_val<double>(val);
                 else if (name == "Fscrew") Fscrew = dict::get_val<double>(val);
@@ -78,8 +98,29 @@ struct MobilityBCCPo
             !(params.tempK > 0.0 && std::isfinite(params.tempK)) ||
             params.Fedge < 0 || params.Fscrew < 0.0)
             ExaDiS_fatal("Error: invalid or missing MobilityBCCPo input parameter values\n");
+        if (!(params.H0 >= 0.0 && std::isfinite(params.H0)) ||
+            !(params.p > 0.0 && std::isfinite(params.p)) ||
+            !(params.q > 0.0 && std::isfinite(params.q)) ||
+            !(params.T0 > 0.0 && std::isfinite(params.T0)))
+            ExaDiS_fatal("Error: MobilityBCCPo requires activation parameters H0 >= 0 (eV), p > 0, q > 0, and T0 > 0 (K)\n");
+        if (!(params.Bk > 0.0 && std::isfinite(params.Bk)))
+            ExaDiS_fatal("Error: MobilityBCCPo requires a positive finite Bk (Pa s)\n");
+        const double stressScale = params.a0 * params.taup;
+        if (!(params.taup > 0.0 && params.a0 > 0.0 &&
+              stressScale > 0.0 && std::isfinite(stressScale)) ||
+            !std::isfinite(params.a1) || !std::isfinite(params.a2) || !std::isfinite(params.a3))
+            ExaDiS_fatal("Error: MobilityBCCPo requires positive taup (Pa) and a0, and finite a1, a2, a3\n");
         
         temperature = params.tempK;
+        activationEnthalpy = params.H0;
+        barrierExponentP = params.p;
+        barrierExponentQ = params.q;
+        transitionTemperature = params.T0;
+        kinkDrag = params.Bk;
+        peierlsStressScale = stressScale;
+        a1 = params.a1;
+        a2 = params.a2;
+        a3 = params.a3;
         const double edgeDrag = params.Medge > 0.0 ? 1.0 / params.Medge :
                                                     params.M0e + params.M1e * temperature;
         const double screwReferenceDrag = params.Mscrew > 0.0 ? 1.0 / params.Mscrew :
@@ -105,16 +146,17 @@ struct MobilityBCCPo
     double screw_mobility(double theta, double length) const
     {
         // Eq. 25. Beyond the Peierls threshold the barrier is already inactive.
-        if (theta >= 1.0) return screwPhononMobility;
-        const double deltaG = 1.63 *
-            (pow(1.0 - pow(theta, 0.86), 1.69) - temperature / 2956.0);
+        if (theta >= 1.0 || activationEnthalpy == 0.0) return screwPhononMobility;
+        const double deltaG = activationEnthalpy *
+            (pow(1.0 - pow(theta, barrierExponentP), barrierExponentQ) -
+             temperature / transitionTemperature);
         if (deltaG <= 0.0) return screwPhononMobility;
 
         // Eqs. 35-36, before smoothing. Geometry is in units of the Burgers magnitude.
         const double a = 2.0 / sqrt(3.0);
         const double h = a * sqrt(2.0 / 3.0);
         const double y = exp(-deltaG / (2.0 * 8.617333262e-5 * temperature));
-        return (2.0 * h / a) * y * y / (8.3e-5 * (2.0 * a / length + y));
+        return (2.0 * h / a) * y * y / (kinkDrag * (2.0 * a / length + y));
     }
 
     KOKKOS_INLINE_FUNCTION
@@ -143,14 +185,13 @@ struct MobilityBCCPo
         const Vec3 adjacent = 0.5 * normal + (sqrt(3.0) / 2.0) * cross(slip, normal);
         const Vec3 traction1 = stress * normal;
         const Vec3 traction2 = stress * adjacent;
-        const double glide = fabs(dot(slip, traction1) + 1.15 * dot(slip, traction2));
+        const double glide = fabs(dot(slip, traction1) + a1 * dot(slip, traction2));
         if (glide == 0.0) return 0.0;
-        const double peierls = 1.50 * 2.03e9;
-        const double x = (2.32 * dot(cross(normal, slip), traction1) +
-                          4.29 * dot(cross(adjacent, slip), traction2)) / peierls;
+        const double x = (a2 * dot(cross(normal, slip), traction1) +
+                          a3 * dot(cross(adjacent, slip), traction2)) / peierlsStressScale;
         const double e = exp(-2.0 * fabs(x));
         const double correction = 2.0 * (x > 0.0 ? e : 1.0) / (1.0 + e);
-        const double critical = peierls * correction;
+        const double critical = peierlsStressScale * correction;
         return glide >= critical ? 1.0 : glide / critical;
     }
     
