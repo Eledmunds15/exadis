@@ -33,6 +33,7 @@ struct MobilityBCCPo
     double activationEnthalpy, barrierExponentP, barrierExponentQ, transitionTemperature;
     double kinkDrag, peierlsStressScale, a1, a2, a3;
     double vmax, vscale;
+    double smoothingWidth;
     double Fedge, Fscrew;
     
     struct Params {
@@ -52,6 +53,8 @@ struct MobilityBCCPo
         double Fedge = 0.0, Fscrew = 0.0;
         double tempK = 300.0;
         double vmax = -1.0;
+        // Width of the sigmoid between kink-pair and phonon regimes (eV). 0 = sharp switch
+        double dGs = 0.0;
         Params() = default;
         Params(double _Medge, double _Mscrew, double _Mclimb, double _vmax=-1.0) {
             Medge = _Medge;
@@ -83,6 +86,7 @@ struct MobilityBCCPo
                 else if (name == "Fscrew") Fscrew = dict::get_val<double>(val);
                 else if (name == "tempK") tempK = dict::get_val<double>(val);
                 else if (name == "vmax") vmax = dict::get_val<double>(val);
+                else if (name == "dGs") dGs = dict::get_val<double>(val);
                 else ExaDiS_fatal("Error: unknown MobilityBCCPo input parameter '%s'\n", name.c_str());
             }
         }
@@ -113,6 +117,9 @@ struct MobilityBCCPo
             ExaDiS_fatal("Error: MobilityBCCPo requires positive taup (Pa) and a0, and finite a1, a2, a3\n");
         
         temperature = params.tempK;
+        if (!(params.dGs >= 0.0 && std::isfinite(params.dGs)))
+            ExaDiS_fatal("Error: MobilityBCCPo requires dGs >= 0 (eV)\n");
+        smoothingWidth = params.dGs;
         activationEnthalpy = params.H0;
         barrierExponentP = params.p;
         barrierExponentQ = params.q;
@@ -146,18 +153,26 @@ struct MobilityBCCPo
     KOKKOS_INLINE_FUNCTION
     double screw_mobility(double theta, double length) const
     {
+
+        const bool smooth = smoothingWidth > 0.0;
+        if (activationEnthalpy == 0.0 || (!smooth && theta >= 1.0)) return screwPhononMobility;
+
         // Eq. 25. Beyond the Peierls threshold the barrier is already inactive.
-        if (theta >= 1.0 || activationEnthalpy == 0.0) return screwPhononMobility;
         const double deltaG = activationEnthalpy *
-            (pow(1.0 - pow(theta, barrierExponentP), barrierExponentQ) -
+            (pow(1.0 - pow(fmin(theta, 1.0), barrierExponentP), barrierExponentQ) -
              temperature / transitionTemperature);
-        if (deltaG <= 0.0) return screwPhononMobility;
+        if (!smooth && deltaG <= 0.0) return screwPhononMobility;
 
         // Eqs. 35-36, before smoothing. Geometry is in units of the Burgers magnitude.
         const double a = 2.0 / sqrt(3.0);
         const double h = a * sqrt(2.0 / 3.0);
-        const double y = exp(-deltaG / (2.0 * 8.617333262e-5 * temperature));
-        return (2.0 * h / a) * y * y / (kinkDrag * (2.0 * a / length + y));
+        const double y = exp( -fmax(deltaG, 0.0) / (2.0 * 8.617333262e-5 * temperature));
+        const double kinkMobility = (2.0 * h / a) * y * y / (kinkDrag * (2.0 * a / length + y));
+        if (!smooth) return kinkMobility;
+
+        // Sigmoid weight: 1 well inside the kink-pair regime, 0 well inside phonon drag
+        const double w = 1.0 / (1.0 + exp(-deltaG / smoothingWidth));
+        return w * kinkMobility + (1.0 - w) * screwPhononMobility;
     }
 
     KOKKOS_INLINE_FUNCTION
