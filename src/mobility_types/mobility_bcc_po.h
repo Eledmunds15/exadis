@@ -4,6 +4,7 @@
  *
  *	Tushar Jogi, Ethan Edmunds
  *	t.jogi@mpi-susmat.de
+ *  eledmunds1@sheffield.ac.uk
  *
  *-------------------------------------------------------------------------*/
 
@@ -38,9 +39,9 @@ struct MobilityBCCPo
         // Positive Medge and Mscrew override the corresponding phonon drag law.
         double Medge = -1.0, Mscrew = -1.0, Mclimb = -1.0;
         // Po et al. (2016), Table 2 tungsten defaults.
-        // M0e and M0s are drag intercepts (Pa s), M1e and M1s are slopes (Pa s/K).
-        double M0e = 4.26e-4, M1e = 8.7e-7;
-        double M0s = 9.8e-4, M1s = 0.0;
+        // B0e and B0s are drag intercepts (Pa s), B1e and B1s are slopes (Pa s/K).
+        double B0e = 4.26e-4, B1e = 8.7e-7;
+        double B0s = 9.8e-4, B1s = 0.0;
         // Required activation barrier inputs. H0 is in eV and T0 is in K.
         double H0 = -1.0, p = -1.0, q = -1.0, T0 = -1.0;
         // Required Po fit inputs. Bk is in Pa s, taup is in Pa, and a0-a3 are dimensionless.
@@ -63,10 +64,10 @@ struct MobilityBCCPo
                 std::string name = dict::get_key(key);
                 if      (name == "Medge") Medge = dict::get_val<double>(val);
                 else if (name == "Mscrew") Mscrew = dict::get_val<double>(val);
-                else if (name == "M0e") M0e = dict::get_val<double>(val);
-                else if (name == "M1e") M1e = dict::get_val<double>(val);
-                else if (name == "M0s") M0s = dict::get_val<double>(val);
-                else if (name == "M1s") M1s = dict::get_val<double>(val);
+                else if (name == "B0e") B0e = dict::get_val<double>(val);
+                else if (name == "B1e") B1e = dict::get_val<double>(val);
+                else if (name == "B0s") B0s = dict::get_val<double>(val);
+                else if (name == "B1s") B1s = dict::get_val<double>(val);
                 else if (name == "H0") H0 = dict::get_val<double>(val);
                 else if (name == "p") p = dict::get_val<double>(val);
                 else if (name == "q") q = dict::get_val<double>(val);
@@ -122,9 +123,9 @@ struct MobilityBCCPo
         a2 = params.a2;
         a3 = params.a3;
         const double edgeDrag = params.Medge > 0.0 ? 1.0 / params.Medge :
-                                                    params.M0e + params.M1e * temperature;
+                                                    params.B0e + params.B1e * temperature;
         const double screwReferenceDrag = params.Mscrew > 0.0 ? 1.0 / params.Mscrew :
-                                                               params.M0s + params.M1s * temperature;
+                                                               params.B0s + params.B1s * temperature;
         if (!(edgeDrag > 0.0 && std::isfinite(edgeDrag)) ||
             !(screwReferenceDrag > 0.0 && std::isfinite(screwReferenceDrag)))
             ExaDiS_fatal("Error: MobilityBCCPo phonon drag must be positive and finite at tempK\n");
