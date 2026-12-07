@@ -34,6 +34,7 @@ struct MobilityBCCPo
     double kinkDrag, peierlsStressScale, a1, a2, a3;
     double vmax, vscale;
     double smoothingWidth;
+    double useSeriesDrag;
     double Fedge, Fscrew;
     
     struct Params {
@@ -55,6 +56,8 @@ struct MobilityBCCPo
         double vmax = -1.0;
         // Width of the sigmoid between kink-pair and phonon regimes (eV). 0 = sharp switch
         double dGs = 0.0;
+        // Hold drag for screw dislocations in series
+        double seriesDrag = 0.0;
         Params() = default;
         Params(double _Medge, double _Mscrew, double _Mclimb, double _vmax=-1.0) {
             Medge = _Medge;
@@ -87,6 +90,7 @@ struct MobilityBCCPo
                 else if (name == "tempK") tempK = dict::get_val<double>(val);
                 else if (name == "vmax") vmax = dict::get_val<double>(val);
                 else if (name == "dGs") dGs = dict::get_val<double>(val);
+                else if (name == "seriesDrag") seriesDrag = dict::get_val<double>(val);
                 else ExaDiS_fatal("Error: unknown MobilityBCCPo input parameter '%s'\n", name.c_str());
             }
         }
@@ -116,10 +120,19 @@ struct MobilityBCCPo
             !std::isfinite(params.a1) || !std::isfinite(params.a2) || !std::isfinite(params.a3))
             ExaDiS_fatal("Error: MobilityBCCPo requires positive taup (Pa) and a0, and finite a1, a2, a3\n");
         
-        temperature = params.tempK;
+        // Smoothing width
+        smoothingWidth = params.dGs;
         if (!(params.dGs >= 0.0 && std::isfinite(params.dGs)))
             ExaDiS_fatal("Error: MobilityBCCPo requires dGs >= 0 (eV)\n");
-        smoothingWidth = params.dGs;
+        
+        // Series drag
+        if (params.seriesDrag != 0.0 && params.seriesDrag != 1.0)
+            ExaDiS_fatal("Error: MobilityBCCPo requires seriesDrag = 0 or 1\n");
+            useSeriesDrag = (params.seriesDrag == 1.0);
+        if (useSeriesDrag && smoothingWidth > 0.0)
+            ExaDiS_fatal("Error: MobilityBCCPo cannot use both dGs and seriesDrag\n");
+
+        temperature = params.tempK;
         activationEnthalpy = params.H0;
         barrierExponentP = params.p;
         barrierExponentQ = params.q;
@@ -155,19 +168,23 @@ struct MobilityBCCPo
     {
 
         const bool smooth = smoothingWidth > 0.0;
-        if (activationEnthalpy == 0.0 || (!smooth && theta >= 1.0)) return screwPhononMobility;
+        const bool sharp = !smooth && !useSeriesDrag;
+        if (activationEnthalpy == 0.0 || (sharp && theta >= 1.0)) return screwPhononMobility;
 
         // Eq. 25. Beyond the Peierls threshold the barrier is already inactive.
         const double deltaG = activationEnthalpy *
             (pow(1.0 - pow(fmin(theta, 1.0), barrierExponentP), barrierExponentQ) -
              temperature / transitionTemperature);
-        if (!smooth && deltaG <= 0.0) return screwPhononMobility;
+        if (sharp && deltaG <= 0.0) return screwPhononMobility;
 
         // Eqs. 35-36, before smoothing. Geometry is in units of the Burgers magnitude.
         const double a = 2.0 / sqrt(3.0);
         const double h = a * sqrt(2.0 / 3.0);
         const double y = exp( -fmax(deltaG, 0.0) / (2.0 * 8.617333262e-5 * temperature));
         const double kinkMobility = (2.0 * h / a) * y * y / (kinkDrag * (2.0 * a / length + y));
+        
+        if (useSeriesDrag)
+            return kinkMobility * screwPhononMobility / (kinkMobility + screwPhononMobility);
         if (!smooth) return kinkMobility;
 
         // Sigmoid weight: 1 well inside the kink-pair regime, 0 well inside phonon drag
